@@ -1,0 +1,69 @@
+version: "3.9"
+
+# ---------------------------------------------------------------------------
+# Shared volume for MLflow artifacts (model weights accessible to both
+# the FastAPI container and the Streamlit container).
+# ---------------------------------------------------------------------------
+volumes:
+  mlartifacts:
+    driver: local
+
+services:
+  # -------------------------------------------------------------------------
+  # FastAPI inference service
+  # -------------------------------------------------------------------------
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: medical-diagnosis-api
+    command: >
+      uvicorn src.serve:app
+      --host 0.0.0.0
+      --port 8000
+    ports:
+      - "8000:8000"
+    environment:
+      MLFLOW_TRACKING_URI: /app/mlruns
+      REGISTERED_MODEL_NAME: MedicalDiagnosisModel
+      MODEL_STAGE: Production
+      PYTHONPATH: /app/src
+    volumes:
+      # Mount the local mlruns directory so the container can read
+      # the registered model artefacts.
+      - ./mlruns:/app/mlruns:ro
+      # Mount checkpoints directory (read-only for the server)
+      - ./checkpoints:/app/checkpoints:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  # -------------------------------------------------------------------------
+  # Streamlit frontend
+  # -------------------------------------------------------------------------
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: medical-diagnosis-frontend
+    command: >
+      streamlit run app/streamlit_app.py
+      --server.port=8501
+      --server.address=0.0.0.0
+      --server.headless=true
+      --browser.gatherUsageStats=false
+    ports:
+      - "8501:8501"
+    environment:
+      API_URL: http://api:8000
+      PYTHONPATH: /app/src
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
